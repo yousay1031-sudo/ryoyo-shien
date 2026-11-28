@@ -4444,6 +4444,9 @@ thead .mgr-name-col {
                                 </div>
                                 
                                 <div class="shift-creator-actions">
+                                    <button onclick="openBizDayModal()" class="btn-secondary">
+                                        <i class="fas fa-calendar-alt"></i> 営業日設定
+                                    </button>
                                     <button onclick="showShiftCreationLeaveModal()" class="btn-secondary">
                                         <i class="fas fa-calendar-times"></i> 休み希望を管理
                                     </button>
@@ -4492,6 +4495,9 @@ thead .mgr-name-col {
                         </button>
                         <button onclick="printShiftTableMobile()" class="btn-secondary">
                             <i class="fas fa-mobile-alt"></i> スマホ用
+                        </button>
+                        <button onclick="openBizDayModal()" class="btn-secondary">
+                            <i class="fas fa-calendar-alt"></i> 営業日設定
                         </button>
                         <button onclick="resetShifts()" class="btn-danger" style="margin-left: auto;">
                             <i class="fas fa-trash-alt"></i> シフトリセット
@@ -5352,6 +5358,146 @@ window.fetch = async function(url, opts = {}) {
     } catch(e) { return {ok:false,status:500,json:async()=>({})}; }
 };
 </script>
+<script>
+// ===== 営業日判定（火曜定休＋臨時休業／臨時営業の上書き）=====
+window.__biz = { closed: new Set(), open: new Set(), rows: [], loaded: false };
+let __bizPromise = null;
+function __bizKey(d) {
+    if (typeof d === 'string') return d.slice(0, 10);
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+function isClosedDay(d) {
+    const k = __bizKey(d);
+    if (__biz.closed.has(k)) return true;
+    if (__biz.open.has(k)) return false;
+    const dt = typeof d === 'string' ? new Date(k + 'T00:00:00') : d;
+    return dt.getDay() === 2;
+}
+function ensureBizDays(force) {
+    if (force || !__bizPromise) {
+        __bizPromise = fetch('tables/business_day_overrides?limit=9999')
+            .then(r => r.json())
+            .then(j => {
+                const rows = (j && j.data) || [];
+                __biz.closed = new Set(rows.filter(r => r.type === 'closed').map(r => String(r.date).slice(0, 10)));
+                __biz.open = new Set(rows.filter(r => r.type === 'open').map(r => String(r.date).slice(0, 10)));
+                __biz.rows = rows;
+                __biz.loaded = true;
+            })
+            .catch(e => console.warn('営業日設定の読み込みに失敗:', e));
+    }
+    return __bizPromise;
+}
+ensureBizDays();
+
+// ===== 営業日設定モーダル =====
+let __bizModalMonth = null;
+function openBizDayModal() {
+    let base = (typeof currentShiftMonth !== 'undefined' && currentShiftMonth) ? new Date(currentShiftMonth) : new Date();
+    const sel = document.getElementById('shiftCreationMonth');
+    const creationPage = document.getElementById('shift-creation') || document.getElementById('shiftCreationPage');
+    if (sel && sel.value && creationPage && creationPage.offsetParent !== null) base = new Date(sel.value + '-01T00:00:00');
+    __bizModalMonth = base.getFullYear() + '-' + String(base.getMonth() + 1).padStart(2, '0');
+    let ov = document.getElementById('bizDayModal');
+    if (!ov) {
+        ov = document.createElement('div');
+        ov.id = 'bizDayModal';
+        ov.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.45);z-index:20000;display:flex;align-items:center;justify-content:center;padding:16px;';
+        ov.addEventListener('click', e => { if (e.target === ov) closeBizDayModal(); });
+        document.body.appendChild(ov);
+    }
+    ov.style.display = 'flex';
+    renderBizDayModal();
+}
+function closeBizDayModal() {
+    const ov = document.getElementById('bizDayModal');
+    if (ov) ov.style.display = 'none';
+    // 開いている画面を再描画
+    try { if (typeof renderShiftTable === 'function' && document.querySelector('.shift-table')) renderShiftTable(); } catch (e) {}
+    try { if (typeof loadShiftCreationPreview === 'function') loadShiftCreationPreview(); } catch (e) {}
+}
+function changeBizDayMonth(delta) {
+    const [y, m] = __bizModalMonth.split('-').map(Number);
+    const d = new Date(y, m - 1 + delta, 1);
+    __bizModalMonth = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
+    renderBizDayModal();
+}
+async function renderBizDayModal() {
+    await ensureBizDays();
+    const ov = document.getElementById('bizDayModal');
+    const [y, m] = __bizModalMonth.split('-').map(Number);
+    const days = new Date(y, m, 0).getDate();
+    const first = new Date(y, m - 1, 1).getDay();
+    const wd = ['日', '月', '火', '水', '木', '金', '土'];
+    let closedCount = 0;
+    let cells = '';
+    for (let i = 0; i < first; i++) cells += '<div></div>';
+    for (let d = 1; d <= days; d++) {
+        const key = __bizModalMonth + '-' + String(d).padStart(2, '0');
+        const dow = new Date(y, m - 1, d).getDay();
+        const isTue = dow === 2;
+        let bg = '#ffffff', color = '#333', label = '営業', border = '#ddd';
+        if (__biz.closed.has(key)) { bg = '#ffcdd2'; color = '#b71c1c'; label = '臨時休業'; border = '#e57373'; }
+        else if (__biz.open.has(key)) { bg = '#c8e6c9'; color = '#1b5e20'; label = '臨時営業'; border = '#66bb6a'; }
+        else if (isTue) { bg = '#e0e0e0'; color = '#616161'; label = '定休'; }
+        if (isClosedDay(key)) closedCount++;
+        const dayColor = dow === 0 ? '#c62828' : dow === 6 ? '#1565c0' : '#333';
+        cells += '<div onclick="toggleBizDay(\'' + key + '\')" style="cursor:pointer;background:' + bg + ';border:1.5px solid ' + border + ';border-radius:8px;padding:6px 2px;text-align:center;min-height:54px;user-select:none;">'
+            + '<div style="font-weight:700;font-size:15px;color:' + dayColor + ';">' + d + '</div>'
+            + '<div style="font-size:11px;font-weight:700;color:' + color + ';margin-top:2px;">' + label + '</div></div>';
+    }
+    let head = '';
+    for (let i = 0; i < 7; i++) head += '<div style="text-align:center;font-size:12px;font-weight:700;color:' + (i === 0 ? '#c62828' : i === 6 ? '#1565c0' : '#555') + ';">' + wd[i] + '</div>';
+    ov.innerHTML = '<div style="background:#fff;border-radius:14px;width:100%;max-width:520px;max-height:92vh;overflow:auto;box-shadow:0 10px 40px rgba(0,0,0,0.3);">'
+        + '<div style="background:linear-gradient(135deg,#667eea,#764ba2);color:#fff;padding:14px 18px;display:flex;align-items:center;justify-content:space-between;border-radius:14px 14px 0 0;">'
+        + '<div style="font-weight:700;font-size:17px;"><i class="fas fa-calendar-alt"></i> 営業日設定</div>'
+        + '<button onclick="closeBizDayModal()" style="background:rgba(255,255,255,0.25);border:none;color:#fff;width:32px;height:32px;border-radius:50%;cursor:pointer;font-size:16px;">✕</button></div>'
+        + '<div style="padding:14px 16px;">'
+        + '<div style="display:flex;align-items:center;justify-content:center;gap:16px;margin-bottom:10px;">'
+        + '<button onclick="changeBizDayMonth(-1)" style="border:1px solid #ccc;background:#fff;border-radius:8px;padding:4px 12px;cursor:pointer;">◀</button>'
+        + '<div style="font-weight:700;font-size:17px;">' + y + '年' + m + '月</div>'
+        + '<button onclick="changeBizDayMonth(1)" style="border:1px solid #ccc;background:#fff;border-radius:8px;padding:4px 12px;cursor:pointer;">▶</button></div>'
+        + '<div style="font-size:12px;color:#666;margin-bottom:10px;line-height:1.6;">日付をタップすると切り替わります。<br>通常の日 → <b style="color:#b71c1c;">臨時休業</b>　／　火曜日 → <b style="color:#1b5e20;">臨時営業</b>　／　もう一度タップで元に戻ります。</div>'
+        + '<div style="display:grid;grid-template-columns:repeat(7,1fr);gap:4px;margin-bottom:4px;">' + head + '</div>'
+        + '<div style="display:grid;grid-template-columns:repeat(7,1fr);gap:4px;">' + cells + '</div>'
+        + '<div style="margin-top:12px;font-size:13px;color:#333;text-align:center;">この月の営業日：<b>' + (days - closedCount) + '日</b>（休み ' + closedCount + '日）</div>'
+        + '<div style="margin-top:6px;font-size:11px;color:#888;text-align:center;">※変更後はシフトを自動作成し直すと反映されます</div>'
+        + '</div></div>';
+}
+async function toggleBizDay(key) {
+    await ensureBizDays();
+    const row = (__biz.rows || []).find(r => String(r.date).slice(0, 10) === key);
+    try {
+        if (row) {
+            await fetch('tables/business_day_overrides/' + row.id, { method: 'DELETE' });
+        } else {
+            const dow = new Date(key + 'T00:00:00').getDay();
+            const type = dow === 2 ? 'open' : 'closed';
+            if (type === 'closed') {
+                const sRes = await fetch('tables/shifts?limit=9999');
+                const sData = await sRes.json();
+                const dayShifts = (sData.data || []).filter(s => s.date === key);
+                if (dayShifts.length > 0 && confirm(key + ' には既にシフトが ' + dayShifts.length + '件あります。\n臨時休業にしてこの日のシフトを削除しますか？\n（キャンセルすると休業日の登録だけ行います）')) {
+                    for (let i = 0; i < dayShifts.length; i += 10) {
+                        await Promise.all(dayShifts.slice(i, i + 10).map(s => fetch('tables/shifts/' + s.id, { method: 'DELETE' })));
+                    }
+                }
+            }
+            const res = await fetch('tables/business_day_overrides', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ date: key, type: type, note: '' })
+            });
+            if (!res.ok) throw new Error('保存に失敗しました');
+        }
+    } catch (e) {
+        alert('営業日設定の保存に失敗しました: ' + e.message);
+    }
+    await ensureBizDays(true);
+    renderBizDayModal();
+}
+</script>
+
 <script>// シフト自動生成ロジック v5
 // 基本方針:
 // - 休み希望に登録した日 → 休み（シフトなし）
@@ -5370,6 +5516,7 @@ window.fetch = async function(url, opts = {}) {
 let generationWarnings = [];
 
 async function autoGenerateShiftsV2(targetMonth) {
+    await ensureBizDays(true);
     const [year, month] = targetMonth.split('-').map(Number);
     const daysInMonth = new Date(year, month, 0).getDate();
     generationWarnings = [];
@@ -5399,7 +5546,7 @@ async function autoGenerateShiftsV2(targetMonth) {
         const workDates = [];
         for (let d = 1; d <= daysInMonth; d++) {
             const dt = new Date(year, month - 1, d);
-            if (dt.getDay() !== 2) workDates.push(`${yearMonth}-${String(d).padStart(2,'0')}`);
+            if (!isClosedDay(dt)) workDates.push(`${yearMonth}-${String(d).padStart(2,'0')}`);
         }
 
         // 休み希望セット
@@ -5815,6 +5962,7 @@ async function getManagerUsers() {
 
 // ===== 指導員シフト表を読み込み（テーブル形式）=====
 async function loadManagerShiftTable() {
+    await ensureBizDays();
     const year = currentManagerShiftMonth.getFullYear();
     const month = currentManagerShiftMonth.getMonth() + 1;
     const monthStr = `${year}-${String(month).padStart(2, '0')}`;
@@ -5853,7 +6001,7 @@ function renderManagerShiftTable(year, month, managers, shifts) {
     for (let d = 1; d <= daysInMonth; d++) {
         const dt = new Date(year, month - 1, d);
         const dow = dt.getDay();
-        const isTue = dow === 2;
+        const isTue = isClosedDay(dt);
         const isSun = dow === 0;
         const isSat = dow === 6;
         const cls = isTue ? 'mgr-th-tue' : isSun ? 'mgr-th-sun' : isSat ? 'mgr-th-sat' : '';
@@ -5866,7 +6014,7 @@ function renderManagerShiftTable(year, month, managers, shifts) {
         html += `<tr><td class="mgr-name-col">${mgr.name}</td>`;
         for (let d = 1; d <= daysInMonth; d++) {
             const dt = new Date(year, month - 1, d);
-            const isTue = dt.getDay() === 2;
+            const isTue = isClosedDay(dt);
             const dateStr = `${year}-${String(month).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
             if (isTue) {
                 html += '<td class="mgr-td mgr-td-tue">休</td>';
@@ -6058,6 +6206,7 @@ function getManagerShiftClass(shiftType) {
 
 // ===== 全体確認 =====
 async function loadAllShiftTable() {
+    await ensureBizDays();
     const year = currentAllShiftMonth.getFullYear();
     const month = currentAllShiftMonth.getMonth() + 1;
     const monthStr = `${year}-${String(month).padStart(2, '0')}`;
@@ -6109,7 +6258,7 @@ function renderAllShiftTableMonth(year, month, users, managers, userShifts, mana
     for (let day = 1; day <= daysInMonth; day++) {
         const date = new Date(year, month - 1, day);
         const dayOfWeek = ['日','月','火','水','木','金','土'][date.getDay()];
-        const isHoliday = date.getDay() === 2;
+        const isHoliday = isClosedDay(date);
         const dateStr = `${year}-${String(month).padStart(2,'0')}-${String(day).padStart(2,'0')}`;
         html += `<div class="calendar-day ${isHoliday ? 'holiday-day' : ''}">`;
         html += `<div class="calendar-day-header"><span class="day-number">${day}</span><span class="day-of-week ${dayOfWeek==='日'?'sunday':''} ${dayOfWeek==='土'?'saturday':''}">${dayOfWeek}</span></div>`;
@@ -6169,7 +6318,7 @@ function renderAllShiftTableWeek(year, month, users, managers, userShifts, manag
     for (let day = startDay; day <= endDay; day++) {
         const date = new Date(year, month - 1, day);
         const dayOfWeek = ['日','月','火','水','木','金','土'][date.getDay()];
-        const isHoliday = date.getDay() === 2;
+        const isHoliday = isClosedDay(date);
         const isToday = isCurrentMonth && day === today.getDate();
         const dateStr = `${year}-${String(month).padStart(2,'0')}-${String(day).padStart(2,'0')}`;
         html += `<div class="week-day ${isHoliday?'holiday-day':''} ${isToday?'today':''}">`;
@@ -6218,6 +6367,7 @@ function changeMgrAttMonth(delta) {
 }
 
 async function loadMgrAttendancePage() {
+    await ensureBizDays();
     const ym = `${mgrAttYear}-${String(mgrAttMonth).padStart(2,'0')}`;
     const label = document.getElementById('mgrAttMonthLabel');
     if (label) label.textContent = `${mgrAttYear}年${mgrAttMonth}月`;
@@ -6246,7 +6396,7 @@ async function loadMgrAttendancePage() {
                 date: `${ym}-${String(i+1).padStart(2,'0')}`,
                 day: i + 1,
                 wd: ['日','月','火','水','木','金','土'][d.getDay()],
-                isTue: d.getDay() === 2,
+                isTue: isClosedDay(d),
                 isSun: d.getDay() === 0,
                 isSat: d.getDay() === 6,
             };
@@ -6277,7 +6427,7 @@ async function loadMgrAttendancePage() {
             let workDays = 0, absentDays = 0, offDays = 0, totalHours = 0;
 
             const cells = days.map(d => {
-                // 定休日（火）
+                // 定休日
                 if (d.isTue) return `<td style="background:#e0e0e0;"></td>`;
 
                 const att   = attMap[d.date];
@@ -6349,7 +6499,7 @@ async function loadMgrAttendancePage() {
           <span><span style="display:inline-block;width:14px;height:14px;background:#f3e5f5;border:1px solid #ce93d8;vertical-align:middle;margin-right:4px;"></span>半休午前</span>
           <span><span style="display:inline-block;width:14px;height:14px;background:#e8f5e9;border:1px solid #a5d6a7;vertical-align:middle;margin-right:4px;"></span>半休午後</span>
           <span><span style="display:inline-block;width:14px;height:14px;background:#ffcdd2;border:1px solid #ef9a9a;vertical-align:middle;margin-right:4px;"></span>欠勤</span>
-          <span><span style="display:inline-block;width:14px;height:14px;background:#e0e0e0;vertical-align:middle;margin-right:4px;"></span>定休日（火）</span>
+          <span><span style="display:inline-block;width:14px;height:14px;background:#e0e0e0;vertical-align:middle;margin-right:4px;"></span>定休日</span>
         </div>`;
 
         // ===== 位置情報詳細リスト =====
@@ -6410,6 +6560,7 @@ async function loadMgrAttendancePage() {
 
 // ===== 指導員シフト一括生成 =====
 async function bulkGenerateManagerShift() {
+    await ensureBizDays();
     const year  = currentManagerShiftMonth.getFullYear();
     const month = currentManagerShiftMonth.getMonth() + 1;
     const monthStr = `${year}-${String(month).padStart(2,'0')}`;
@@ -6433,7 +6584,7 @@ async function bulkGenerateManagerShift() {
 
             for (let d = 1; d <= daysInMonth; d++) {
                 const date = new Date(year, month - 1, d);
-                if (date.getDay() === 2) continue; // 火曜は定休日
+                if (isClosedDay(date)) continue; // 火曜は定休日
 
                 const dateStr = `${monthStr}-${String(d).padStart(2,'0')}`;
                 // 既に登録済みの場合はスキップ
@@ -6789,6 +6940,7 @@ function loadShiftCreatePage() {
 
 // ダッシュボード読み込み
 async function loadDashboard() {
+    await ensureBizDays();
     try {
         const [usersRes, attendanceRes, reportsRes, shiftsRes] = await Promise.all([
             fetch('tables/users?limit=100'),
@@ -7148,6 +7300,7 @@ function updateCurrentMonthDisplay() {
 
 // シフト表形式でレンダリング
 async function renderShiftTable() {
+    await ensureBizDays();
     const year = currentShiftMonth.getFullYear();
     const month = currentShiftMonth.getMonth();
     const firstDay = new Date(year, month, 1);
@@ -7198,7 +7351,7 @@ async function renderShiftTable() {
             const date = new Date(year, month, day);
             const weekday = ['日','月','火','水','木','金','土'][date.getDay()];
             const isWeekend = date.getDay() === 0 || date.getDay() === 6;
-            const isTuesday = date.getDay() === 2;
+            const isTuesday = isClosedDay(date);
             html += `<th class="${isTuesday ? 'tuesday-header' : ''}" style="min-width: 50px; ${isWeekend ? 'background: #f8d7da;' : ''}">${day}<br><small>${weekday}</small></th>`;
         }
         html += '<th class="summary-header">帯広</th><th class="summary-header">札内</th><th class="summary-header">合計</th></tr></thead><tbody>';
@@ -7226,7 +7379,7 @@ async function renderShiftTable() {
                 }
                 const date = new Date(year, month, day);
                 const dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-                const isTuesday = date.getDay() === 2;
+                const isTuesday = isClosedDay(date);
                 
                 const shift = monthShifts.find(s => s.user_id === user.id && s.date === dateStr);
                 const leave = monthLeaves.find(l => l.user_id === user.id && l.date === dateStr);
@@ -7271,7 +7424,7 @@ async function renderShiftTable() {
             if (day === 16) html += '<td class="middle-spacer"></td>';
             const date = new Date(year, month, day);
             const dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-            const isTuesday = date.getDay() === 2;
+            const isTuesday = isClosedDay(date);
             
             if (isTuesday) {
                 html += '<td><div class="shift-cell holiday">-</div></td>';
@@ -7290,7 +7443,7 @@ async function renderShiftTable() {
                     if (day === 16) html += '<td class="middle-spacer"></td>';
             const date = new Date(year, month, day);
             const dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-            const isTuesday = date.getDay() === 2;
+            const isTuesday = isClosedDay(date);
             
             if (isTuesday) {
                 html += '<td><div class="shift-cell holiday">-</div></td>';
@@ -7310,7 +7463,7 @@ async function renderShiftTable() {
                     if (day === 16) html += '<td class="middle-spacer"></td>';
             const date = new Date(year, month, day);
             const dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-            const isTuesday = date.getDay() === 2;
+            const isTuesday = isClosedDay(date);
             
             if (isTuesday) {
                 html += '<td><div class="shift-cell holiday">-</div></td>';
@@ -7333,7 +7486,7 @@ async function renderShiftTable() {
                     if (day === 16) html += '<td class="middle-spacer"></td>';
             const date = new Date(year, month, day);
             const dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-            const isTuesday = date.getDay() === 2;
+            const isTuesday = isClosedDay(date);
             
             if (isTuesday) {
                 html += '<td><div class="shift-cell holiday">-</div></td>';
@@ -7357,7 +7510,7 @@ async function renderShiftTable() {
                     if (day === 16) html += '<td class="middle-spacer"></td>';
             const date = new Date(year, month, day);
             const dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-            const isTuesday = date.getDay() === 2;
+            const isTuesday = isClosedDay(date);
             
             if (isTuesday) {
                 html += '<td><div class="shift-cell holiday">-</div></td>';
@@ -7380,7 +7533,7 @@ async function renderShiftTable() {
                     if (day === 16) html += '<td class="middle-spacer"></td>';
             const date = new Date(year, month, day);
             const dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-            const isTuesday = date.getDay() === 2;
+            const isTuesday = isClosedDay(date);
             
             if (isTuesday) {
                 html += '<td><div class="shift-cell holiday">-</div></td>';
@@ -7404,7 +7557,7 @@ async function renderShiftTable() {
                     if (day === 16) html += '<td class="middle-spacer"></td>';
             const date = new Date(year, month, day);
             const dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-            const isTuesday = date.getDay() === 2;
+            const isTuesday = isClosedDay(date);
             
             if (isTuesday) {
                 html += '<td><div class="shift-cell holiday">-</div></td>';
@@ -7427,7 +7580,7 @@ async function renderShiftTable() {
                     if (day === 16) html += '<td class="middle-spacer"></td>';
             const date = new Date(year, month, day);
             const dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-            const isTuesday = date.getDay() === 2;
+            const isTuesday = isClosedDay(date);
             
             if (isTuesday) {
                 html += '<td><div class="shift-cell holiday">-</div></td>';
@@ -7453,7 +7606,7 @@ async function renderShiftTable() {
                 <span class="print-legend-item"><span class="print-legend-box legend-b"></span>札内店</span>
                 <span class="print-legend-item"><span class="print-legend-box legend-paid"></span>有給休暇</span>
                 <span class="print-legend-item"><span class="print-legend-box legend-off"></span>休み</span>
-                <span class="print-legend-item"><span class="print-legend-box legend-tue"></span>定休日（火）</span>
+                <span class="print-legend-item"><span class="print-legend-box legend-tue"></span>定休日</span>
             </div>
             <div class="footer-notice">
                 <span class="notice-text">帯広店を</span>
@@ -7489,6 +7642,7 @@ function closeAutoGenerateModal() {
 
 // シフト自動生成
 async function generateShifts() {
+    await ensureBizDays();
     const monthInput = document.getElementById('autoGenerateMonth').value;
     if (!monthInput) {
         showToast('対象月を選択してください', 'warning');
@@ -7530,7 +7684,7 @@ async function generateShifts() {
             for (let day = 1; day <= daysInMonth; day++) {
                 const date = new Date(year, month - 1, day);
                 const dateStr = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-                const isTuesday = date.getDay() === 2;
+                const isTuesday = isClosedDay(date);
                 
                 if (!isTuesday && !userLeaves.includes(dateStr)) {
                     availableDays.push(dateStr);
@@ -7597,6 +7751,7 @@ function closeLeaveRequestModal() {
 
 // データ取得＆描画
 async function loadLeaveAll() {
+    await ensureBizDays();
     leaveAllMonth = document.getElementById('leaveAllMonth').value;
     if (!leaveAllMonth) return;
 
@@ -7630,8 +7785,8 @@ function renderLeaveAll() {
 
     // ヘッダー行（日付）
     html += '<thead><tr><th class="leave-name-col">利用者</th>';
-    for (const {d, dow} of dates) {
-        const isTue = dow === 2;
+    for (const {d, dow, dateStr} of dates) {
+        const isTue = isClosedDay(dateStr);
         const isSun = dow === 0;
         const isSat = dow === 6;
         const cls = isTue ? 'leave-th-tue' : isSun ? 'leave-th-sun' : isSat ? 'leave-th-sat' : '';
@@ -7644,7 +7799,7 @@ function renderLeaveAll() {
         const userLeaves = leaveAllData.filter(l => l.user_id === user.id);
         html += `<tr><td class="leave-name-col">${user.name}</td>`;
         for (const {dow, dateStr} of dates) {
-            const isTue = dow === 2;
+            const isTue = isClosedDay(dateStr);
             if (isTue) {
                 html += '<td class="leave-td leave-td-tue">休</td>';
                 continue;
@@ -7798,6 +7953,7 @@ function changeAttendanceMonth(delta) {
 }
 
 async function loadAttendancePage() {
+    await ensureBizDays();
     const ym = `${attendanceYear}-${String(attendanceMonth).padStart(2,'0')}`;
     document.getElementById('attendanceMonthLabel').textContent = `${attendanceYear}年${attendanceMonth}月`;
     const container = document.getElementById('attendanceTableContainer');
@@ -7828,7 +7984,7 @@ async function loadAttendancePage() {
                 date: `${ym}-${String(i+1).padStart(2,'0')}`,
                 day: i + 1,
                 weekday: ['日','月','火','水','木','金','土'][d.getDay()],
-                isTue: d.getDay() === 2,
+                isTue: isClosedDay(d),
                 isSun: d.getDay() === 0,
                 isSat: d.getDay() === 6
             };
@@ -7927,7 +8083,7 @@ async function loadAttendancePage() {
           <span><span style="display:inline-block;width:14px;height:14px;background:#ffcdd2;border:1px solid #ef9a9a;vertical-align:middle;margin-right:4px;"></span>欠勤</span>
           <span><span style="display:inline-block;width:14px;height:14px;background:#c8e6c9;border:1px solid #81c784;vertical-align:middle;margin-right:4px;"></span>有給</span>
           <span><span style="display:inline-block;width:14px;height:14px;background:#fafafa;border:1px solid #e0e0e0;vertical-align:middle;margin-right:4px;"></span>シフトなし</span>
-          <span><span style="display:inline-block;width:14px;height:14px;background:#e0e0e0;vertical-align:middle;margin-right:4px;"></span>定休日（火）</span>
+          <span><span style="display:inline-block;width:14px;height:14px;background:#e0e0e0;vertical-align:middle;margin-right:4px;"></span>定休日</span>
         </div>`;
 
         container.innerHTML = html;
@@ -7938,6 +8094,7 @@ async function loadAttendancePage() {
 }
 
 async function loadSalaryData() {
+    await ensureBizDays();
     const year = document.getElementById('salaryYear').value;
     const month = document.getElementById('salaryMonth').value;
     
@@ -8275,6 +8432,7 @@ async function loadReports() {
 
 // 月次レポートPDF生成
 async function generateMonthlyPDF(userId, yearMonth) {
+    await ensureBizDays();
     try {
         const [usersRes, reportsRes, attendanceRes] = await Promise.all([
             fetch('tables/users?limit=100'),
@@ -8318,7 +8476,7 @@ async function generateMonthlyPDF(userId, yearMonth) {
             const report = userReports.find(r => r.date === dateStr);
             
             const date = new Date(dateStr);
-            const isTuesday = date.getDay() === 2;
+            const isTuesday = isClosedDay(date);
             
             let workTimeText = '';
             let tasksText = '';
@@ -8493,8 +8651,9 @@ function closeShiftPopover() {
 }
 
 async function editShiftCell(userId, date, shiftId, event) {
+    await ensureBizDays();
     // 火曜は編集不可
-    if (new Date(date + 'T00:00:00').getDay() === 2) {
+    if (isClosedDay(date)) {
         showToast('定休日のため編集できません', 'warning');
         return;
     }
@@ -8808,6 +8967,7 @@ function printShiftTable() {
 
 // スマホ用PDF表示
 async function printShiftTableMobile() {
+    await ensureBizDays();
     try {
         const container = document.getElementById('mobilePrintContainer');
         const year = currentShiftMonth.getFullYear();
@@ -8877,7 +9037,7 @@ function generateMobilePage(year, month, startDay, endDay, daysInMonth, activeUs
         const date = new Date(year, month - 1, day);
         const weekday = ['日','月','火','水','木','金','土'][date.getDay()];
         const isWeekend = date.getDay() === 0 || date.getDay() === 6;
-        const isTuesday = date.getDay() === 2;
+        const isTuesday = isClosedDay(date);
         html += `<th class="${isTuesday ? 'tuesday-header' : ''}" style="${isWeekend && !isTuesday ? 'background: #f8d7da;' : ''}">${day}<br><small>${weekday}</small></th>`;
     }
     
@@ -8891,7 +9051,7 @@ function generateMobilePage(year, month, startDay, endDay, daysInMonth, activeUs
         for (let day = startDay; day <= endDay; day++) {
             const date = new Date(year, month - 1, day);
             const dateStr = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-            const isTuesday = date.getDay() === 2;
+            const isTuesday = isClosedDay(date);
             
             const shift = monthShifts.find(s => s.user_id === user.id && s.date === dateStr);
             const leave = monthLeaves.find(l => l.user_id === user.id && l.date === dateStr);
@@ -9278,6 +9438,7 @@ async function executeRestore() {
 
 // 日報PDF印刷機能
 async function printReportsPDF() {
+    await ensureBizDays();
     const userFilter = document.getElementById('reportUserFilter').value;
     const monthFilter = document.getElementById('reportMonthFilter').value;
     
@@ -9376,7 +9537,7 @@ async function printReportsPDF() {
                 const dateStr = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
                 const date = new Date(dateStr);
                 const dayOfWeek = ['日', '月', '火', '水', '木', '金', '土'][date.getDay()];
-                const isTuesday = date.getDay() === 2;
+                const isTuesday = isClosedDay(date);
                 
                 const report = reportsByDate[dateStr];
                 
@@ -9503,6 +9664,7 @@ function initializeDashboardShift() {
 }
 
 async function loadDashboardShiftPreview() {
+    await ensureBizDays();
     const select = document.getElementById('dashboardShiftMonth');
     if (!select) return;
     
@@ -10148,6 +10310,7 @@ function initializeShiftCreationPage() {
 
 // シフト作成ページ：プレビュー読み込み
 async function loadShiftCreationPreview() {
+    await ensureBizDays();
     const select = document.getElementById('shiftCreationMonth');
     if (!select) return;
     
