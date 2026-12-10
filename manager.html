@@ -6427,10 +6427,25 @@ async function loadMgrAttendancePage() {
             let workDays = 0, absentDays = 0, offDays = 0, totalHours = 0;
 
             const cells = days.map(d => {
-                // 定休日
-                if (d.isTue) return `<td style="background:#e0e0e0;"></td>`;
-
                 const att   = attMap[d.date];
+
+                // 定休日（打刻があれば表示して集計する）
+                if (d.isTue) {
+                    if (att && att.clock_out) {
+                        workDays++;
+                        totalHours += Number(att.work_hours) || 0;
+                        return `<td style="background:#e0e0e0;text-align:center;padding:2px 1px;line-height:1.2;">
+                            <span style="font-size:0.65rem;">${att.clock_in ? att.clock_in.substring(0,5) : '--'}</span><br>
+                            <span style="font-size:0.65rem;">${att.clock_out.substring(0,5)}</span>
+                        </td>`;
+                    }
+                    if (att && att.status === 'working') {
+                        workDays++;
+                        return `<td style="background:#e0e0e0;text-align:center;font-size:0.65rem;color:#1565c0;">出勤中</td>`;
+                    }
+                    return `<td style="background:#e0e0e0;"></td>`;
+                }
+
                 const shift = mgrShiftMap[d.date];
                 const shiftType = shift ? shift.shift_type : null;
 
@@ -6445,7 +6460,7 @@ async function loadMgrAttendancePage() {
                     const bg    = shiftType === '半休午前' ? '#f3e5f5' : '#e8f5e9';
                     if (att && att.clock_out) {
                         workDays++;
-                        const wh = att.work_hours || 0;
+                        const wh = Number(att.work_hours) || 0;
                         totalHours += wh;
                         return `<td style="background:${bg};text-align:center;padding:2px 1px;color:${color};">
                             <span style="font-size:0.65rem;">${att.clock_in ? att.clock_in.substring(0,5) : '--'}</span><br>
@@ -6459,7 +6474,7 @@ async function loadMgrAttendancePage() {
                 // 通常出勤日（帯広/札内/未登録）
                 if (att && att.clock_out) {
                     workDays++;
-                    const wh = att.work_hours || 0;
+                    const wh = Number(att.work_hours) || 0;
                     totalHours += wh;
                     const bg = shiftType === '帯広' ? '#e3f2fd' : shiftType === '札内' ? '#fff3e0' : '#f5f5f5';
                     const storeLabel = shiftType === '帯広' ? '<br><span style="font-size:0.6rem;color:#1565c0;">帯広</span>'
@@ -8038,7 +8053,7 @@ async function loadAttendancePage() {
                 }
                 if (att && att.status === 'completed') {
                     workDays++;
-                    const wh = att.work_hours || 0;
+                    const wh = Number(att.work_hours) || 0;
                     totalHours += wh;
                     const stdH = user.standard_hours || 7.75;
                     const diff = wh - stdH;
@@ -8180,7 +8195,7 @@ async function calculateSalary() {
 
             for (const att of userAtt) {
                 if (!scheduledDates.includes(att.date)) continue; // シフトのない日は無視
-                const wh = att.work_hours || 0;
+                const wh = Number(att.work_hours) || 0;
                 totalWorkHours += wh;
                 const diff = wh - stdHours; // + なら残業、- なら早退
 
