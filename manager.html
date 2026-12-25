@@ -4467,7 +4467,7 @@ thead .mgr-name-col {
                         <div class="section-card">
                             <h2><i class="fas fa-database"></i> データバックアップ</h2>
                             <div style="display: flex; gap: 1rem; flex-wrap: wrap; padding: 1rem 0;">
-                                <button onclick="backupAllData()" class="btn-primary" style="flex: 1; min-width: 200px;">
+                                <button onclick="exportAllData()" class="btn-primary" style="flex: 1; min-width: 200px;">
                                     <i class="fas fa-download"></i> バックアップ作成
                                 </button>
                                 <button onclick="showRestoreModal()" class="btn-secondary" style="flex: 1; min-width: 200px;">
@@ -6518,44 +6518,48 @@ async function loadMgrAttendancePage() {
         </div>`;
 
         // ===== 位置情報詳細リスト =====
-        const locationAtts = monthAtts.filter(a => a.latitude || a.longitude || a.location_note);
+        const hasLoc = a => a.clock_in_loc_at || a.clock_out_loc_at || a.latitude;
+        const locationAtts = monthAtts.filter(hasLoc);
+        // 出勤・退勤それぞれの「打刻時刻／現在地を送った時刻／場所／精度」
+        const locBlock = (att, pre, word) => {
+            const t = att[pre];
+            if (!t) return `<div style="color:#999;margin-top:6px;">${word}: 未打刻</div>`;
+            if (!att[pre + '_loc_at']) return `<div style="margin-top:6px;"><strong>${word} ${t}</strong> <span style="color:#c62828;font-weight:700;">現在地なし</span></div>`;
+            const at = new Date(att[pre + '_loc_at']);
+            const lag = Math.floor((at - new Date(`${att.date}T${t}:00+09:00`)) / 60000);
+            const atStr = at.toLocaleTimeString('ja-JP', { timeZone: 'Asia/Tokyo', hour: '2-digit', minute: '2-digit' });
+            const lat = Number(att[pre + '_lat']), lng = Number(att[pre + '_lng']), acc = Math.round(Number(att[pre + '_accuracy']));
+            return `<div style="margin-top:6px;padding-top:6px;border-top:1px solid #f0f0f0;">
+                <strong>${word} ${t}</strong> ／ 現在地 ${atStr}
+                <span style="${lag >= 5 ? 'color:#c62828;font-weight:700;' : 'color:#888;'}">${lag >= 1 ? `（${lag}分後）` : '（ほぼ同時）'}</span><br>
+                📌 ${att[pre + '_address'] || '住所なし'}
+                <span style="${acc > 100 ? 'color:#c62828;font-weight:700;' : 'color:#888;'}">誤差 約${acc}m</span><br>
+                <span style="color:#888;font-size:0.72rem;">緯度 ${lat.toFixed(5)}, 経度 ${lng.toFixed(5)}</span>
+                <a href="https://maps.google.com/maps?q=${lat},${lng}" target="_blank" style="font-size:0.75rem;color:#1565c0;text-decoration:none;">🗺️ 地図</a>
+            </div>`;
+        };
         if (locationAtts.length > 0) {
             html += `<div style="margin-top:16px;">
-              <h3 style="font-size:0.9rem;font-weight:700;color:#5c6bc0;margin-bottom:10px;">
+              <h3 style="font-size:0.9rem;font-weight:700;color:#5c6bc0;margin-bottom:4px;">
                 <i class="fas fa-map-marker-alt"></i> 位置情報記録（${mgrAttYear}年${mgrAttMonth}月）
               </h3>
+              <div style="font-size:0.75rem;color:#888;margin-bottom:10px;">赤字：打刻から現在地送信まで5分以上、または誤差が100mを超えるもの</div>
               <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:10px;">`;
 
             locationAtts
                 .sort((a, b) => a.date < b.date ? -1 : 1)
                 .forEach(att => {
                     const mgr = managers.find(m => Number(m.id) === Number(att.manager_id));
-                    const mgrName = mgr ? mgr.name : '不明';
                     const d = new Date(att.date + 'T00:00:00');
-                    const wds = ['日','月','火','水','木','金','土'];
-                    const dateLabel = `${parseInt(att.date.split('-')[1])}月${parseInt(att.date.split('-')[2])}日（${wds[d.getDay()]}）`;
-                    const type = att.clock_out ? '退勤' : '出勤';
-                    const mapUrl = att.latitude && att.longitude
-                        ? `https://maps.google.com/maps?q=${att.latitude},${att.longitude}`
-                        : null;
-
-                    html += `<div style="background:white;border:1px solid #e0e0e0;border-radius:8px;padding:10px 14px;font-size:0.82rem;">
-                      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
-                        <strong style="color:#333;">${mgrName}</strong>
+                    const dateLabel = `${d.getMonth()+1}月${d.getDate()}日（${['日','月','火','水','木','金','土'][d.getDay()]}）`;
+                    html += `<div class="mgr-loc-card" style="background:white;border:1px solid #e0e0e0;border-radius:8px;padding:10px 14px;font-size:0.82rem;line-height:1.6;">
+                      <div style="display:flex;justify-content:space-between;align-items:center;">
+                        <strong style="color:#333;">${mgr ? mgr.name : att.manager_name || '不明'}</strong>
                         <span style="background:#e8f5e9;color:#2e7d32;font-size:0.72rem;padding:2px 8px;border-radius:10px;">${dateLabel}</span>
                       </div>
-                      <div style="color:#666;margin-bottom:4px;">
-                        ⏰ 出勤: ${att.clock_in || '--'}
-                        ${att.clock_out ? ` ／ 退勤: ${att.clock_out}` : ' ／ 退勤: 未打刻'}
-                      </div>
-                      ${att.location_note ? `<div style="color:#555;margin-bottom:4px;">📌 ${att.location_note}</div>` : ''}
-                      ${att.latitude && att.longitude ? `
-                        <div style="color:#888;font-size:0.72rem;margin-bottom:6px;">
-                          緯度: ${Number(att.latitude).toFixed(5)}, 経度: ${Number(att.longitude).toFixed(5)}
-                        </div>
-                        <a href="${mapUrl}" target="_blank" style="font-size:0.75rem;color:#1565c0;text-decoration:none;">
-                          🗺️ Googleマップで確認
-                        </a>` : ''}
+                      ${locBlock(att, 'clock_in', '出勤')}
+                      ${locBlock(att, 'clock_out', '退勤')}
+                      ${att.latitude ? `<div style="color:#888;font-size:0.72rem;margin-top:6px;">以前の記録: ${att.location_note || ''} ${Number(att.latitude).toFixed(5)}, ${Number(att.longitude).toFixed(5)}</div>` : ''}
                     </div>`;
                 });
 
@@ -8564,7 +8568,7 @@ async function exportAllData() {
     try {
         showToast('データを書き出し中...', 'info');
 
-        const tables = ['users', 'attendance', 'daily_reports', 'shifts', 'leave_requests', 'manager_shifts', 'attendance_logs'];
+        const tables = ['users', 'attendance', 'daily_reports', 'shifts', 'leave_requests', 'manager_shifts', 'manager_attendance', 'business_day_overrides', 'attendance_logs'];
         const exported = {};
 
         for (const table of tables) {
@@ -10456,17 +10460,23 @@ async function loadAllManagers() {
     }
 }
 
+// 端末の日付（日本時間）を YYYY-MM-DD で返す
+function localDateStr(d) {
+    return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+}
+
 // 本日の指導員の出勤状況を取得
 async function loadAllManagersAttendance() {
     try {
-        const today = new Date().toISOString().split('T')[0];
-        const response = await fetch(`tables/attendance?limit=100`);
+        // LINE打刻と同じ「指導員の勤怠」(manager_attendance) を見る
+        const today = localDateStr(new Date());
+        const response = await fetch(`tables/manager_attendance?date=eq.${today}`);
         const data = await response.json();
         
         managersAttendance = {};
         data.data.forEach(att => {
             if (att.date === today) {
-                managersAttendance[att.user_id] = att;
+                managersAttendance[att.manager_id] = att;
             }
         });
     } catch (error) {
@@ -10552,12 +10562,12 @@ function renderAllManagersTimecard() {
                 </div>
                 <div class="info-row">
                     <span class="info-label">実働時間:</span>
-                    <span class="info-value">${att && att.work_hours ? att.work_hours.toFixed(2) + '時間' : '-'}</span>
+                    <span class="info-value">${att && Number(att.work_hours) ? Number(att.work_hours).toFixed(2) + '時間' : '-'}</span>
                 </div>
-                ${att && att.remarks ? `
+                ${att && att.memo ? `
                 <div class="info-row">
                     <span class="info-label">備考:</span>
-                    <span class="info-value" style="color: #d32f2f; font-weight: 600;">${att.remarks}</span>
+                    <span class="info-value" style="color: #d32f2f; font-weight: 600;">${att.memo}</span>
                 </div>
                 ` : ''}
             </div>
@@ -10604,19 +10614,56 @@ function renderAllManagersTimecard() {
     container.innerHTML = html;
 }
 
+// ===== 打刻に必要な現在地（緯度・経度・精度・住所）を取得 =====
+const CLOCK_API = 'https://rideon-linebot.mario132109.workers.dev';
+let clockBusy = false; // 現在地の取得中に二重で押されるのを防ぐ
+async function getClockLocation(prefix, word) {
+    showToast('現在地を取得しています...', 'info');
+    let pos;
+    try {
+        if (!navigator.geolocation) throw { code: 0 };
+        pos = await new Promise((ok, ng) => navigator.geolocation.getCurrentPosition(ok, ng, { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 }));
+    } catch (e) {
+        showToast(e.code === 1
+            ? `位置情報が許可されていないため、${word}は完了していません。ブラウザの設定で位置情報を「許可」にしてください`
+            : `現在地を取得できないため、${word}は完了していません。もう一度お試しください`, 'error');
+        return null;
+    }
+    const c = pos.coords;
+    const loc = {
+        [prefix + '_loc_at']: new Date().toISOString(),
+        [prefix + '_lat']: c.latitude,
+        [prefix + '_lng']: c.longitude,
+        [prefix + '_accuracy']: Math.round(c.accuracy * 10) / 10,
+        [prefix + '_address']: ''
+    };
+    try { // 住所は取れなくても打刻は続ける
+        const r = await fetch(`${CLOCK_API}/address?lat=${c.latitude}&lng=${c.longitude}`, { signal: AbortSignal.timeout(6000) });
+        loc[prefix + '_address'] = (await r.json()).address || '';
+    } catch (e) { console.warn('住所の取得に失敗:', e); }
+    return loc;
+}
+
 // 出勤処理（クイック）
 async function quickClockIn(managerId) {
-    const manager = allManagers.find(m => m.id === managerId);
+    if (clockBusy) return;
+    clockBusy = true;
+    try { await quickClockInMain(managerId); } finally { clockBusy = false; }
+}
+async function quickClockInMain(managerId) {
+    const manager = allManagers.find(m => String(m.id) === String(managerId));
     if (!manager) return;
     
     try {
         const now = new Date();
-        const today = now.toISOString().split('T')[0];
+        const today = localDateStr(now);
         const timeStr = now.toTimeString().split(' ')[0].substring(0, 5); // HH:MM
         
         // 8:30より前かチェック
         const currentHour = now.getHours();
         const currentMinute = now.getMinutes();
+        const loc = await getClockLocation('clock_in', '出勤');
+        if (!loc) return; // 現在地なしでは打刻しない
         const isBefore830 = (currentHour < 8) || (currentHour === 8 && currentMinute < 30);
         
         if (isBefore830) {
@@ -10625,13 +10672,12 @@ async function quickClockIn(managerId) {
                 type: 'clock_in',
                 managerId: managerId,
                 data: {
-                    user_id: managerId,
+                    manager_id: manager.id,
+                    manager_name: manager.name,
                     date: today,
                     clock_in: timeStr,
                     status: 'working',
-                    break_minutes: 0,
-                    work_hours: 0,
-                    overtime_hours: 0
+                    ...loc
                 }
             };
             
@@ -10644,13 +10690,12 @@ async function quickClockIn(managerId) {
         
         // 通常の出勤処理
         const attendanceData = {
-            user_id: managerId,
+            manager_id: manager.id,
+            manager_name: manager.name,
             date: today,
             clock_in: timeStr,
             status: 'working',
-            break_minutes: 0,
-            work_hours: 0,
-            overtime_hours: 0
+            ...loc
         };
         
         await saveAttendance(attendanceData);
@@ -10663,7 +10708,12 @@ async function quickClockIn(managerId) {
 
 // 退勤処理（クイック）
 async function quickClockOut(managerId) {
-    const manager = allManagers.find(m => m.id === managerId);
+    if (clockBusy) return;
+    clockBusy = true;
+    try { await quickClockOutMain(managerId); } finally { clockBusy = false; }
+}
+async function quickClockOutMain(managerId) {
+    const manager = allManagers.find(m => String(m.id) === String(managerId));
     const att = managersAttendance[managerId];
     
     if (!manager || !att) return;
@@ -10671,29 +10721,24 @@ async function quickClockOut(managerId) {
     try {
         const now = new Date();
         const timeStr = now.toTimeString().split(' ')[0].substring(0, 5); // HH:MM
-        const clockIn = new Date(`2000-01-01 ${att.clock_in}`);
-        const clockOut = new Date(`2000-01-01 ${timeStr}`);
         
         // 16:50より前かチェック
         const currentHour = now.getHours();
         const currentMinute = now.getMinutes();
+        const loc = await getClockLocation('clock_out', '退勤');
+        if (!loc) return; // 現在地なしでは打刻しない
         const isBefore1650 = (currentHour < 16) || (currentHour === 16 && currentMinute < 50);
         
-        // 実働時間計算（休憩60分を引く）
-        const workMs = clockOut - clockIn;
-        const breakMinutes = 60;
-        let workHours = (workMs / (1000 * 60 * 60)) - (breakMinutes / 60);
-        
-        // 標準時間を超えた分は切り捨て（残業なし）
-        const standardHours = manager.standard_hours || 8;
-        workHours = Math.min(workHours, standardHours);
+        // 実働時間計算（LINE打刻と同じ：退勤−出勤−休憩60分）
+        const [inH, inM] = att.clock_in.split(':').map(Number);
+        const netMin = Math.max(0, (currentHour * 60 + currentMinute) - (inH * 60 + inM) - 60);
         
         const updateData = {
             clock_out: timeStr,
-            break_minutes: breakMinutes,
-            work_hours: parseFloat(workHours.toFixed(2)),
-            overtime_hours: 0, // 残業なし
-            status: 'completed'
+            work_hours: Math.round(netMin / 60 * 100) / 100,
+            status: 'completed',
+            updated_at: now.toISOString(),
+            ...loc
         };
         
         if (isBefore1650) {
@@ -10752,11 +10797,12 @@ async function saveWithRemarks() {
     try {
         if (pendingClockData.type === 'clock_in') {
             // 出勤処理
-            pendingClockData.data.remarks = remarks;
+            pendingClockData.data.memo = remarks;
             await saveAttendance(pendingClockData.data);
         } else if (pendingClockData.type === 'clock_out') {
             // 退勤処理
-            pendingClockData.data.remarks = remarks;
+            const prev = Object.values(managersAttendance).find(a => a.id === pendingClockData.attendanceId);
+            pendingClockData.data.memo = prev && prev.memo ? `${prev.memo} ／ ${remarks}` : remarks;
             await updateAttendance(pendingClockData.attendanceId, pendingClockData.data);
         }
         
@@ -10770,14 +10816,21 @@ async function saveWithRemarks() {
 
 // 出勤データを保存
 async function saveAttendance(data) {
-    const response = await fetch('tables/attendance', {
+    // LINEなどで先に打刻されていないか確認（二重打刻の防止）
+    await loadAllManagersAttendance();
+    if (managersAttendance[data.manager_id]) {
+        renderAllManagersTimecard();
+        showToast('本日はすでに出勤打刻済みです', 'warning');
+        return;
+    }
+    const response = await fetch('tables/manager_attendance', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(data)
     });
     
     if (response.ok) {
-        showToast(`${(() => { const m = allManagers.find(x => x.id === data.user_id); return m ? m.name : ''; })()}さんが出勤しました`, 'success');
+        showToast(`${(() => { const m = allManagers.find(x => x.id === data.manager_id); return m ? m.name : ''; })()}さんが出勤しました`, 'success');
         await loadAllManagersAttendance();
         renderAllManagersTimecard();
     } else {
@@ -10787,7 +10840,15 @@ async function saveAttendance(data) {
 
 // 出勤データを更新
 async function updateAttendance(attendanceId, data) {
-    const response = await fetch(`tables/attendance/${attendanceId}`, {
+    // LINEなどで先に退勤されていないか確認（上書きの防止）
+    await loadAllManagersAttendance();
+    const current = Object.values(managersAttendance).find(a => a.id === attendanceId);
+    if (current && current.clock_out) {
+        renderAllManagersTimecard();
+        showToast('本日はすでに退勤打刻済みです', 'warning');
+        return;
+    }
+    const response = await fetch(`tables/manager_attendance/${attendanceId}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(data)
@@ -10838,11 +10899,11 @@ async function loadManagerHistoryData() {
     content.innerHTML = '<div style="text-align:center;padding:32px;color:#999;">読み込み中...</div>';
 
     try {
-        const res = await fetch('tables/attendance?limit=1000');
+        const res = await fetch(`tables/manager_attendance?manager_id=eq.${managerId}`);
         const data = await res.json();
 
         const records = data.data
-            .filter(a => a.user_id === managerId && a.date.startsWith(ym))
+            .filter(a => String(a.manager_id) === String(managerId) && a.date.startsWith(ym))
             .sort((a, b) => a.date.localeCompare(b.date));
 
         if (records.length === 0) {
@@ -10851,10 +10912,10 @@ async function loadManagerHistoryData() {
         }
 
         // 集計
-        const totalWorkHours = records.reduce((s, r) => s + (r.work_hours || 0), 0);
+        const totalWorkHours = records.reduce((s, r) => s + (Number(r.work_hours) || 0), 0);
         const workDays = records.filter(r => r.status === 'completed').length;
-        const earlyCount = records.filter(r => r.remarks && r.clock_in < '08:30').length;
-        const earlyLeaveCount = records.filter(r => r.remarks && r.clock_out && r.clock_out < '16:50').length;
+        const earlyCount = records.filter(r => r.memo && r.clock_in < '08:30').length;
+        const earlyLeaveCount = records.filter(r => r.memo && r.clock_out && r.clock_out < '16:50').length;
 
         let html = `
         <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:20px;">
@@ -10890,9 +10951,9 @@ async function loadManagerHistoryData() {
             const isWeekend = d.getDay() === 0 || d.getDay() === 6;
             const rowBg = isWeekend ? '#fafafa' : '#fff';
             const statusDot = r.status === 'completed' ? '🟢' : r.status === 'working' ? '🟡' : '⚪';
-            const breakMin = r.break_minutes != null ? `${r.break_minutes}分` : '-';
-            const workH = r.work_hours ? `${r.work_hours.toFixed(2)}h` : '-';
-            const hasRemarks = r.remarks && r.remarks.trim();
+            const breakMin = r.clock_out ? '60分' : '-';
+            const workH = Number(r.work_hours) ? `${Number(r.work_hours).toFixed(2)}h` : '-';
+            const hasRemarks = r.memo && r.memo.trim();
 
             html += `
                 <tr style="background:${rowBg};border-bottom:1px solid #f0f0f0;">
@@ -10903,7 +10964,7 @@ async function loadManagerHistoryData() {
                     <td style="padding:8px 10px;text-align:center;${r.clock_out && r.clock_out < '16:50' ? 'color:#e65100;font-weight:600;' : ''}">${r.clock_out || '-'}</td>
                     <td style="padding:8px 10px;text-align:center;color:#666;">${breakMin}</td>
                     <td style="padding:8px 10px;text-align:center;font-weight:600;color:#2e7d32;">${workH}</td>
-                    <td style="padding:8px 10px;${hasRemarks ? 'color:#d32f2f;font-size:12px;' : 'color:#bbb;'}">${hasRemarks ? r.remarks : '-'}</td>
+                    <td style="padding:8px 10px;${hasRemarks ? 'color:#d32f2f;font-size:12px;' : 'color:#bbb;'}">${hasRemarks ? r.memo : '-'}</td>
                 </tr>`;
         });
 
