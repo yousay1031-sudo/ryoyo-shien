@@ -4315,6 +4315,10 @@ thead .mgr-name-col {
                     <span>出退勤編集ログ</span>
                 </a>
             </nav>
+            <button onclick="showPinList()" class="btn-logout-sidebar" style="background:rgba(255,193,7,0.2);border-color:rgba(255,193,7,0.5);margin-bottom:0.5rem;">
+                <i class="fas fa-key"></i>
+                <span>番号一覧</span>
+            </button>
             <button onclick="exportAllData()" class="btn-logout-sidebar" style="background:rgba(52,152,219,0.2);border-color:rgba(52,152,219,0.5);margin-bottom:0.5rem;">
                 <i class="fas fa-download"></i>
                 <span>データ書き出し</span>
@@ -4755,8 +4759,8 @@ thead .mgr-name-col {
                         <input type="text" id="userName" required>
                     </div>
                     <div class="form-group">
-                        <label>ログインコード（4桁） <span class="required">*</span></label>
-                        <input type="text" id="userLoginCode" maxlength="4" pattern="[0-9]{4}" required>
+                        <label>ログインコード（4桁）</label>
+                        <input type="text" id="userLoginCode" maxlength="4" pattern="[0-9]{4}" inputmode="numeric" autocomplete="off" placeholder="変えるときだけ入力（追加のときは空なら自動）">
                     </div>
                     <div class="form-row">
                         <div class="form-group">
@@ -5007,8 +5011,8 @@ thead .mgr-name-col {
                         <input type="text" id="editManagerName" required>
                     </div>
                     <div class="form-group">
-                        <label>ログインコード（4桁） <span class="required">*</span></label>
-                        <input type="text" id="editManagerLoginCode" maxlength="4" pattern="[0-9]{4}" required>
+                        <label>ログインコード（4桁）</label>
+                        <input type="text" id="editManagerLoginCode" maxlength="4" pattern="[0-9]{4}" inputmode="numeric" autocomplete="off" placeholder="変えるときだけ入力">
                     </div>
                     <div class="form-group">
                         <label>時給（円） <span class="required">*</span></label>
@@ -5307,55 +5311,37 @@ thead .mgr-name-col {
 </div>
 
 
+<script src="gw.js?v=1"></script>
 <script>
-const SUPABASE_URL = 'https://ntiapbggpzczmbnoiues.supabase.co';
-const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im50aWFwYmdncHpjem1ibm9pdWVzIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzQ5MTAyMDcsImV4cCI6MjA5MDQ4NjIwN30.2u742yLu2YHh00zm3CLOLZ98GH8u0dpKunXNsuDvcu4';
+// 画面の中の fetch('tables/...') は、すべて受付（gw.js）を通す
 const _origFetch = window.fetch.bind(window);
 window.fetch = async function(url, opts = {}) {
     if (typeof url !== 'string' || !url.startsWith('tables/')) return _origFetch(url, opts);
-    const parts = url.split('?')[0].split('/');
-    const table = parts[1]; const id = parts[2];
+    const [path, query] = url.split('?');
+    const [, table, id] = path.split('/');
     const method = (opts.method || 'GET').toUpperCase();
-    const body = opts.body ? JSON.parse(opts.body) : null;
-    const headers = {'apikey': SUPABASE_KEY,'Authorization': `Bearer ${SUPABASE_KEY}`,'Content-Type': 'application/json','Prefer': 'return=representation'};
+    const row = opts.body ? JSON.parse(opts.body) : null;
+    const reply = body => ({ ok: true, status: 200, json: async () => body });
     try {
+        if (method === 'GET' && id) return reply((await GW.call('db.get', { table, id })).row);
         if (method === 'GET') {
-            if (id) {
-                const endpoint = `${SUPABASE_URL}/rest/v1/${table}?id=eq.${id}&limit=1`;
-                const res = await _origFetch(endpoint, {headers});
-                const rows = await res.json();
-                return {ok:true,status:200,json:async()=>rows[0]||{}};
-            }
-            // ページネーションで全件取得（Supabaseの1000件制限を回避）
-            const PAGE = 1000;
-            let allRows = [], offset = 0, done = false;
-            const queryStr = url.includes('?') ? '&' + url.split('?')[1] : '';
-            while (!done) {
-                const endpoint = `${SUPABASE_URL}/rest/v1/${table}?order=id&limit=${PAGE}&offset=${offset}${queryStr}`;
-                const res = await _origFetch(endpoint, {headers: {...headers, 'Prefer': 'count=none'}});
-                const rows = await res.json();
-                if (!Array.isArray(rows) || rows.length === 0) { done = true; break; }
-                allRows = allRows.concat(rows);
-                if (rows.length < PAGE) { done = true; } else { offset += PAGE; }
-                if (offset > 20000) break; // 安全上限
-            }
-            return {ok:true,status:200,json:async()=>({data:allRows})};
+            const filter = {};
+            new URLSearchParams(query || '').forEach((v, k) => { if (v.startsWith('eq.')) filter[k] = v.slice(3); });
+            return reply({ data: (await GW.call('db.list', { table, filter })).data });
         }
         if (method === 'POST') {
-            const res = await _origFetch(`${SUPABASE_URL}/rest/v1/${table}`,{method:'POST',headers,body:JSON.stringify(body)});
-            const rows = await res.json();
-            return {ok:res.ok,status:res.status,json:async()=>Array.isArray(rows)?rows[0]:rows};
+            const r = await GW.call('db.insert', { table, row });
+            return reply(r.pin ? { ...r.row, new_pin: r.pin } : r.row);
         }
-        if (method === 'PUT' || method === 'PATCH') {
-            const res = await _origFetch(`${SUPABASE_URL}/rest/v1/${table}?id=eq.${id}`,{method:'PATCH',headers,body:JSON.stringify(body)});
-            const rows = await res.json();
-            return {ok:res.ok,status:res.status,json:async()=>Array.isArray(rows)?rows[0]:rows||body};
-        }
-        if (method === 'DELETE') {
-            const res = await _origFetch(`${SUPABASE_URL}/rest/v1/${table}?id=eq.${id}`,{method:'DELETE',headers});
-            return {ok:res.ok,status:res.status,json:async()=>({})};
-        }
-    } catch(e) { return {ok:false,status:500,json:async()=>({})}; }
+        if (method === 'PUT' || method === 'PATCH') return reply((await GW.call('db.update', { table, id, row })).row);
+        if (method === 'DELETE') { await GW.call('db.delete', { table, id }); return reply({}); }
+        throw new Error('unknown method');
+    } catch (e) {
+        if (e.code === 'login_required') sessionExpired();
+        // 出退勤編集ログは以前から保存できていない（表に無い欄を送っている）。打刻の修正は止めない
+        else if (table !== 'attendance_logs' && typeof showToast === 'function') showToast(e.message, 'error', 6000);
+        throw e; // 失敗を「0件」や「保存しました」と見せない
+    }
 };
 </script>
 <script>
@@ -5388,7 +5374,7 @@ function ensureBizDays(force) {
     }
     return __bizPromise;
 }
-ensureBizDays();
+// 読み込みはログインした後（checkManagerLoginStatus / managerLogin）
 
 // ===== 営業日設定モーダル =====
 let __bizModalMonth = null;
@@ -6223,7 +6209,7 @@ async function loadAllShiftTable() {
         const managerShifts = await managerShiftsRes.json();
         const leaves = await leavesRes.json();
         const normalUsers = users.data.filter(u => u.user_type === 'user' && u.status === 'active')
-            .sort((a, b) => (parseInt(a.login_code)||0) - (parseInt(b.login_code)||0));
+            .sort((a, b) => (a.display_order||0) - (b.display_order||0));
         const managerUsers = users.data.filter(u => u.user_type === 'manager' && u.status === 'active');
         const monthUserShifts = userShifts.data.filter(s => s.date.startsWith(monthStr));
         const monthManagerShifts = managerShifts.data.filter(s => s.date.startsWith(monthStr));
@@ -6828,11 +6814,27 @@ document.addEventListener('DOMContentLoaded', function() {
 
 // ログイン状態確認
 function checkManagerLoginStatus() {
-    const savedManager = localStorage.getItem('currentManager');
-    if (savedManager) {
-        currentManager = JSON.parse(savedManager);
+    let saved = null;
+    try { saved = JSON.parse(localStorage.getItem('managerLogin')); } catch (e) {}
+    localStorage.removeItem('currentManager'); // 以前の形式（時給や番号まで入っていた）は消す
+    if (saved && saved.session && saved.manager) {
+        GW.setSession(saved.session);
+        currentManager = saved.manager;
+        ensureBizDays(true);
         showManagerMainScreen();
+    } else {
+        GW.ready();
     }
+}
+
+// ログインの時間が切れたとき
+let expiring = false;
+function sessionExpired() {
+    if (expiring || !currentManager) return;
+    expiring = true;
+    localStorage.removeItem('managerLogin');
+    alert('ログインの時間が切れました。もう一度4桁の番号を入れてください。');
+    location.reload();
 }
 
 // 指導員ログイン
@@ -6847,30 +6849,65 @@ async function managerLogin() {
     }
     
     try {
-        const response = await fetch('tables/users?limit=100');
-        const data = await response.json();
-        const manager = data.data.find(u => u.login_code === code && u.user_type === 'manager' && u.status === 'active');
-        
-        if (manager) {
-            currentManager = manager;
-            localStorage.setItem('currentManager', JSON.stringify(manager));
-            errorMsg.classList.remove('show');
-            showManagerMainScreen();
-        } else {
-            errorMsg.textContent = 'コードが正しくありません';
-            errorMsg.classList.add('show');
-        }
+        await GW.ready();
+        const r = await GW.call('manager.login', { pin: code });
+        GW.setSession(r.session);
+        currentManager = r.manager;
+        localStorage.setItem('managerLogin', JSON.stringify({ session: r.session, manager: r.manager }));
+        document.getElementById('managerLoginCode').value = '';
+        errorMsg.classList.remove('show');
+        await ensureBizDays(true);
+        showManagerMainScreen();
     } catch (error) {
-        errorMsg.textContent = 'エラーが発生しました';
+        errorMsg.textContent = error.code === 'wrong' ? 'コードが正しくありません' : (error.message || 'エラーが発生しました');
         errorMsg.classList.add('show');
     }
+}
+
+// ===== 番号一覧（4桁の番号と、端末の登録番号） =====
+async function showPinList() {
+    let r;
+    try { r = await GW.call('pins.list'); }
+    catch (e) { if (e.code === 'login_required') sessionExpired(); else showToast(e.message, 'error'); return; }
+    const esc = t => String(t ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
+    const block = (title, type) => {
+        const rows = r.pins.filter(p => p.user_type === type);
+        return rows.length ? `<h4 style="margin:16px 0 6px;">${title}</h4><table style="width:100%;border-collapse:collapse;">` + rows.map(p =>
+            `<tr style="border-bottom:1px solid #eee;"><td style="padding:7px 4px;">${esc(p.name)}</td><td style="padding:7px 4px;text-align:right;font-size:1.15rem;font-weight:700;letter-spacing:.15em;">${esc(p.login_code)}</td></tr>`).join('') + '</table>' : '';
+    };
+    closePinList();
+    const ov = document.createElement('div');
+    ov.id = 'pinListModal';
+    ov.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.5);z-index:20000;display:flex;align-items:center;justify-content:center;padding:16px;';
+    ov.onclick = e => { if (e.target === ov) closePinList(); };
+    ov.innerHTML = `<div style="background:#fff;color:#263238;border-radius:14px;width:100%;max-width:440px;max-height:90vh;overflow:auto;padding:20px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;"><b style="font-size:1.15rem;">番号一覧</b>
+        <button onclick="closePinList()" style="border:0;background:#eee;border-radius:50%;width:32px;height:32px;cursor:pointer;">✕</button></div>
+        <p style="font-size:.85rem;color:#666;margin:6px 0 0;">ほかの人に見えない所で開いてください。</p>
+        ${r.device_code ? `<div style="background:#fff8e1;border-radius:10px;padding:12px;margin-top:12px;">
+            <div style="font-size:.9rem;">端末の登録番号（新しい端末で最初に1回だけ入れる番号）</div>
+            <div id="deviceCodeText" style="font-size:1.5rem;font-weight:700;letter-spacing:.12em;">${esc(r.device_code)}</div>
+            <div style="font-size:.85rem;color:#666;">登録済みの端末：${r.devices}台</div>
+            <button onclick="resetDevices()" style="margin-top:8px;padding:8px 12px;border:1px solid #e57373;border-radius:8px;background:#fff;color:#c62828;cursor:pointer;">端末をなくしたとき：この端末以外の登録を全部取り消す</button></div>` : ''}
+        ${block('指導員', 'manager')}${block('利用者', 'user')}</div>`;
+    document.body.appendChild(ov);
+}
+function closePinList() { const el = document.getElementById('pinListModal'); if (el) el.remove(); }
+async function resetDevices() {
+    if (!confirm('この端末以外は、もう一度登録番号を入れるまで使えなくなります。登録番号も新しくなります。よろしいですか？')) return;
+    try {
+        await GW.call('device.reset');
+        showToast('ほかの端末の登録を取り消しました', 'success');
+        showPinList();
+    } catch (e) { showToast(e.message, 'error'); }
 }
 
 // 指導員ログアウト
 async function managerLogout() {
     const doLogout = await showConfirmDialog('ログアウトしますか？', 'ログアウト', 'キャンセル', false);
     if (doLogout) {
-        localStorage.removeItem('currentManager');
+        try { await GW.call('manager.logout'); } catch (e) {}
+        localStorage.removeItem('managerLogin');
         currentManager = null;
         location.reload();
     }
@@ -7112,7 +7149,7 @@ async function loadUsers() {
         tbody.innerHTML = allUsers.map(user => `
             <tr>
                 <td><strong>${user.name}</strong></td>
-                <td>${user.login_code}</td>
+                <td><button class="btn-icon" title="番号を見る" onclick="showPinList()">••••</button></td>
                 <td>¥${user.hourly_wage.toLocaleString()}</td>
                 <td>${user.standard_hours}時間</td>
                 <td>${user.overtime_threshold}時間</td>
@@ -7190,7 +7227,7 @@ function editUser(userId) {
     document.getElementById('userModalTitle').textContent = '利用者を編集';
     document.getElementById('userId').value = user.id;
     document.getElementById('userName').value = user.name;
-    document.getElementById('userLoginCode').value = user.login_code;
+    document.getElementById('userLoginCode').value = '';
     document.getElementById('userHourlyWage').value = user.hourly_wage;
     document.getElementById('userStandardHours').value = user.standard_hours;
     document.getElementById('userOvertimeThreshold').value = user.overtime_threshold;
@@ -7245,7 +7282,7 @@ async function saveUser() {
         status: 'active'
     };
     
-    if (!userData.name || !userData.login_code) {
+    if (!userData.name) {
         showToast('必須項目を入力してください', 'warning');
         return;
     }
@@ -7260,12 +7297,13 @@ async function saveUser() {
                 body: JSON.stringify({...(existingUser || {}), ...userData, id: Number(userId)})
             });
         } else {
-            // 新規作成
-            await fetch('tables/users', {
+            // 新規作成（番号が空なら受付が決める）
+            const created = await (await fetch('tables/users', {
                 method: 'POST',
                 headers: {'Content-Type': 'application/json'},
                 body: JSON.stringify(userData)
-            });
+            })).json();
+            if (created.new_pin) alert(`${userData.name}さんの番号は ${created.new_pin} です。本人に伝えてください。`);
         }
         
         showToast('保存しました', 'success');
@@ -7340,10 +7378,10 @@ async function renderShiftTable() {
         const activeUsers = users.data
             .filter(u => u.user_type === 'user' && u.status === 'active')
             .sort((a, b) => {
-                // ログインコードでソート（数値として比較）
-                const codeA = parseInt(a.login_code) || 0;
-                const codeB = parseInt(b.login_code) || 0;
-                return codeA - codeB;
+                // 登録した順（番号を変えても並びは変わらない）
+                const orderA = a.display_order || 0;
+                const orderB = b.display_order || 0;
+                return orderA - orderB;
             });
         const yearMonth = `${year}-${String(month + 1).padStart(2, '0')}`;
         const monthShifts = shifts.data.filter(s => s.date.startsWith(yearMonth));
@@ -8414,7 +8452,8 @@ async function loadReports() {
                     2: { icon: 'meh', label: '普通', color: '#ff9800' },
                     3: { icon: 'frown', label: 'ストレスあり', color: '#f44336' }
                 };
-                const stress = stressLevels[report.stress_level];
+                Object.assign(stressLevels, { good: stressLevels[1], normal: stressLevels[2], bad: stressLevels[3] });
+                const stress = stressLevels[report.stress_level] || { icon: 'meh', label: report.stress_level, color: '#999' };
                 stressDisplay = `
                     <div class="stress-indicator" style="display: flex; align-items: center; gap: 0.5rem; margin-top: 0.75rem; padding: 0.5rem; background: rgba(0,0,0,0.03); border-radius: 8px;">
                         <i class="fas fa-${stress.icon}" style="color: ${stress.color}; font-size: 1.5rem;"></i>
@@ -9003,9 +9042,9 @@ async function printShiftTableMobile() {
         const activeUsers = users.data
             .filter(u => u.user_type === 'user' && u.status === 'active')
             .sort((a, b) => {
-                const codeA = parseInt(a.login_code) || 0;
-                const codeB = parseInt(b.login_code) || 0;
-                return codeA - codeB;
+                const orderA = a.display_order || 0;
+                const orderB = b.display_order || 0;
+                return orderA - orderB;
             });
         
         const monthShifts = shifts.data.filter(s => s.date.startsWith(`${year}-${String(month).padStart(2, '0')}`));
@@ -9510,7 +9549,8 @@ async function printReportsPDF() {
             const stressLabels = {
                 1: '😊 良好',
                 2: '😐 普通',
-                3: '☹️ ストレスあり'
+                3: '☹️ ストレスあり',
+                good: '😊 良好', normal: '😐 普通', bad: '☹️ しんどい'
             };
             
             // ページHTML生成
@@ -11018,12 +11058,6 @@ async function saveNewManager() {
             return;
         }
         
-        // ログインコード自動生成（4桁のランダム数字）
-        let loginCode = '';
-        do {
-            loginCode = String(Math.floor(1000 + Math.random() * 9000));
-        } while (checkData.data.some(u => u.login_code === loginCode));
-        
         // 新規作成
         const managerData = {
             name: name,
@@ -11032,8 +11066,7 @@ async function saveNewManager() {
             standard_hours: 8,
             overtime_threshold: 8,
             status: 'active',
-            login_code: loginCode,
-            is_admin: false // 新規追加の指導員は一般権限
+            login_code: '' // 番号は受付が決める（新規追加の指導員は一般権限）
         };
         
         const response = await fetch('tables/users', {
@@ -11043,7 +11076,9 @@ async function saveNewManager() {
         });
         
         if (response.ok) {
-            showToast(`${name}さんを追加しました（ログインコード: ${loginCode}）`, 'success', 6000);
+            const created = await response.json();
+            showToast(`${name}さんを追加しました`, 'success');
+            alert(`${name}さんの番号は ${created.new_pin} です。本人に伝えてください。`);
             closeAddManagerModal();
             await loadAllManagers();
             renderAllManagersTimecard();
@@ -11063,7 +11098,7 @@ function showEditManagerModal(managerId) {
     if (!manager) return;
     document.getElementById('editManagerId').value = manager.id;
     document.getElementById('editManagerName').value = manager.name;
-    document.getElementById('editManagerLoginCode').value = manager.login_code || '';
+    document.getElementById('editManagerLoginCode').value = '';
     document.getElementById('editManagerHourly').value = manager.hourly_wage || 0;
     document.getElementById('editManagerStandardHours').value = manager.standard_hours || 8;
     document.getElementById('editManagerOvertimeThreshold').value = manager.overtime_threshold || 8;
@@ -11086,11 +11121,11 @@ async function saveEditedManager() {
     const otThreshold = parseFloat(document.getElementById('editManagerOvertimeThreshold').value);
     const status = document.getElementById('editManagerStatus').value;
 
-    if (!name || !loginCode || !hourly) {
+    if (!name || !hourly) {
         showToast('必須項目を入力してください', 'warning');
         return;
     }
-    if (!/^\d{4}$/.test(loginCode)) {
+    if (loginCode && !/^\d{4}$/.test(loginCode)) {
         showToast('ログインコードは4桁の数字で入力してください', 'warning');
         return;
     }

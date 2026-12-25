@@ -143,14 +143,11 @@ body {
   <div class="done-back"><span class="count" id="cnt">5</span> 秒後にホームに戻ります</div>
 </div>
 
+<script src="gw.js?v=1"></script>
 <script>
-const SB='https://ntiapbggpzczmbnoiues.supabase.co', SK='eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im50aWFwYmdncHpjem1ibm9pdWVzIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzQ5MTAyMDcsImV4cCI6MjA5MDQ4NjIwN30.2u742yLu2YHh00zm3CLOLZ98GH8u0dpKunXNsuDvcu4';
-const H={'apikey':SK,'Authorization':'Bearer '+SK,'Content-Type':'application/json','Prefer':'return=representation'};
 let flow='',selUser=null,pin='',users=[],timer=null;
 
 function pad(n){return String(n).padStart(2,'0');}
-function todayStr(){const n=new Date();return`${n.getFullYear()}-${pad(n.getMonth()+1)}-${pad(n.getDate())}`;}
-function nowHM(){const n=new Date();return`${pad(n.getHours())}:${pad(n.getMinutes())}`;}
 
 // 時計
 (function tick(){
@@ -170,11 +167,11 @@ function goHome(){if(timer){clearInterval(timer);timer=null;}selUser=null;pin=''
 
 async function startFlow(f){
   flow=f;
-  if(!users.length){
-    const r=await fetch(`${SB}/rest/v1/users?user_type=eq.user&status=eq.active&order=login_code`,{headers:H});
-    users=await r.json();
-  }
-  showList();
+  try{
+    await GW.ready();
+    if(!users.length)users=(await GW.call('timecard.list')).users;
+    showList();
+  }catch(e){showDone('⚠️','名前を読み込めませんでした',e.message);}
 }
 function showList(){
   document.getElementById('listTitle').textContent=flow==='in'?'出勤する人を選んでください':'退勤する人を選んでください';
@@ -193,29 +190,23 @@ function showList(){
 function updateDots(){for(let i=0;i<4;i++)document.getElementById('d'+i).className='pin-dot'+(i<pin.length?' filled':'');}
 function kp(d){if(pin.length>=4)return;pin+=d;updateDots();if(pin.length===4)setTimeout(ks,150);}
 function kd(){pin=pin.slice(0,-1);updateDots();document.getElementById('pinErr').textContent='';}
+let sending=false;
 async function ks(){
-  if(pin.length<4){document.getElementById('pinErr').textContent='4桁入力してください';return;}
-  if(pin!==selUser.login_code){document.getElementById('pinErr').textContent='パスワードが違います';pin='';updateDots();return;}
-  await doClock();
-}
-
-async function doClock(){
-  const td=todayStr();
-  const r=await fetch(`${SB}/rest/v1/attendance?user_id=eq.${selUser.id}&date=eq.${td}&limit=1`,{headers:H});
-  const rows=await r.json();const att=rows[0];
-  if(flow==='in'){
-    if(att&&att.status==='working'){showDone('⚠️',`${selUser.name}さんは出勤済みです`,`${att.clock_in.substring(0,5)} に出勤済み`);return;}
-    if(att&&att.status==='completed'){showDone('⚠️','本日は退勤済みです','');return;}
-    const t=nowHM();
-    await fetch(`${SB}/rest/v1/attendance`,{method:'POST',headers:H,body:JSON.stringify({user_id:selUser.id,date:td,clock_in:t,break_minutes:60,work_hours:0,overtime_hours:0,status:'working',remarks:''})});
-    showDone('✅',`${selUser.name}さん、出勤しました`,`${t} に出勤打刻`);
-  }else{
-    if(!att||att.status!=='working'){showDone('⚠️','出勤打刻がありません','先に出勤打刻をしてください');return;}
-    const t=nowHM();let wh=0;
-    if(att.clock_in){const[ih,im]=att.clock_in.split(':').map(Number);const[oh,om]=t.split(':').map(Number);wh=Math.max(0,((oh*60+om)-(ih*60+im)-60)/60);}
-    await fetch(`${SB}/rest/v1/attendance?id=eq.${att.id}`,{method:'PATCH',headers:H,body:JSON.stringify({clock_out:t,work_hours:Math.round(wh*100)/100,status:'completed'})});
-    showDone('🏁',`${selUser.name}さん、退勤しました`,`${t} に退勤打刻`);
-  }
+  if(sending)return;
+  const err=document.getElementById('pinErr');
+  if(pin.length<4){err.textContent='4桁入力してください';return;}
+  sending=true;err.textContent='確認中…';
+  try{
+    // 番号の確認と打刻は受付で行う（時刻も受付の時計）
+    const r=await GW.call('timecard.punch',{user_id:selUser.id,pin,flow});
+    err.textContent='';
+    if(r.result==='in')showDone('✅',`${selUser.name}さん、出勤しました`,`${r.time} に出勤打刻`);
+    else if(r.result==='out')showDone('🏁',`${selUser.name}さん、退勤しました`,`${r.time} に退勤打刻`);
+    else if(r.result==='already_in')showDone('⚠️',`${selUser.name}さんは出勤済みです`,`${r.time} に出勤済み`);
+    else if(r.result==='already_out')showDone('⚠️','本日は退勤済みです','');
+    else showDone('⚠️','出勤打刻がありません','先に出勤打刻をしてください');
+  }catch(e){err.textContent=e.message;pin='';updateDots();}
+  sending=false;
 }
 
 function showDone(ico,msg,tm){

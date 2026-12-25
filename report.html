@@ -127,7 +127,7 @@ body {
     oninput="this.value=this.value.replace(/[^0-9]/g,'')"
     onkeydown="if(event.key==='Enter')doLogin()">
   <button class="btn-login" onclick="doLogin()">ログイン</button>
-  <p class="login-error" id="loginErr">ログインコードが違います</p>
+  <p class="login-error" id="loginErr"></p>
 </div>
 
 <!-- 日報 -->
@@ -168,9 +168,8 @@ body {
 
 <div class="toast" id="toast"></div>
 
+<script src="gw.js?v=1"></script>
 <script>
-const SB='https://ntiapbggpzczmbnoiues.supabase.co',SK='eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im50aWFwYmdncHpjem1ibm9pdWVzIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzQ5MTAyMDcsImV4cCI6MjA5MDQ4NjIwN30.2u742yLu2YHh00zm3CLOLZ98GH8u0dpKunXNsuDvcu4';
-const H={'apikey':SK,'Authorization':'Bearer '+SK,'Content-Type':'application/json','Prefer':'return=representation'};
 const TASKS=['洗車','コーティング','アンダーコート','研磨','タイヤ交換・組換え','掃除','研修','その他'];
 
 let cUser=null,rDate=new Date(),selTasks=[],selStress=null;
@@ -178,15 +177,17 @@ let cUser=null,rDate=new Date(),selTasks=[],selStress=null;
 function pad(n){return String(n).padStart(2,'0');}
 function ds(d){return`${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;}
 
+function loginError(t){const e=document.getElementById('loginErr');e.textContent=t;e.style.display=t?'block':'none';}
 async function doLogin(){
   const code=document.getElementById('loginCode').value.trim();
   if(!code)return;
-  document.getElementById('loginErr').style.display='none';
-  const r=await fetch(`${SB}/rest/v1/users?login_code=eq.${encodeURIComponent(code)}&user_type=eq.user&status=eq.active&limit=1`,{headers:H});
-  const rows=await r.json();
-  if(!rows||!rows.length){document.getElementById('loginErr').style.display='block';return;}
-  cUser=rows[0];
-  rDate=new Date();
+  loginError('');
+  try{
+    await GW.ready();
+    const r=await GW.call('report.login',{pin:code});
+    GW.setSession(r.session);cUser={name:r.name};
+  }catch(e){loginError(e.code==='wrong'?'ログインコードが違います':e.message);return;}
+  rDate=new Date();selTasks=[];setStress(null);document.getElementById('noteArea').value='';
   document.getElementById('loginScreen').style.display='none';
   document.getElementById('reportScreen').style.display='block';
   document.getElementById('uBadge').textContent=cUser.name+' さんの日報';
@@ -233,12 +234,16 @@ function shiftDate(d){
   setStress(null);renderDate();renderTasks();loadExisting();
 }
 
+// ログインの時間が切れたらログイン画面に戻す
+function failed(e){
+  toast(e.message,'err');
+  if(e.code==='login_required')logout();
+}
 async function loadExisting(){
   const d=ds(rDate);
-  const r=await fetch(`${SB}/rest/v1/daily_reports?user_id=eq.${cUser.id}&date=eq.${d}&limit=1`,{headers:H});
-  const rows=await r.json();
-  if(!rows||!rows[0])return;
-  const rep=rows[0];
+  let rep;
+  try{rep=(await GW.call('report.get',{date:d})).report;}catch(e){failed(e);return;}
+  if(!rep||d!==ds(rDate))return;
   selTasks=rep.tasks||[];selStress=rep.stress_level||null;
   document.getElementById('noteArea').value=rep.note||'';
   if(selStress)setStress(selStress);
@@ -246,22 +251,16 @@ async function loadExisting(){
 }
 
 async function save(andClose){
-  const d=ds(rDate);
-  const data={
-    user_id:cUser.id,date:d,tasks:selTasks,
-    stress_level:selStress,note:document.getElementById('noteArea').value,
-    content:selTasks.join('・')||'記録なし',
-    store:null
-  };
-  const chk=await fetch(`${SB}/rest/v1/daily_reports?user_id=eq.${cUser.id}&date=eq.${d}&limit=1`,{headers:H});
-  const ex=await chk.json();
-  if(ex&&ex[0]){await fetch(`${SB}/rest/v1/daily_reports?id=eq.${ex[0].id}`,{method:'PATCH',headers:H,body:JSON.stringify(data)});}
-  else{await fetch(`${SB}/rest/v1/daily_reports`,{method:'POST',headers:H,body:JSON.stringify(data)});}
+  try{
+    await GW.call('report.save',{date:ds(rDate),tasks:selTasks,stress_level:selStress,note:document.getElementById('noteArea').value});
+  }catch(e){failed(e);return;}
   toast('日報を保存しました','ok');
   if(andClose)logout();
 }
 
 function logout(){
+  if(GW.hasSession())GW.call('report.logout').catch(()=>{});
+  GW.setSession(null);
   cUser=null;selTasks=[];selStress=null;
   document.getElementById('reportScreen').style.display='none';
   document.getElementById('loginScreen').style.display='block';
